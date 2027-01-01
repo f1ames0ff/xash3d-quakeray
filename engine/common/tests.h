@@ -61,6 +61,7 @@ void Test_RunTouch( void );
 void Test_CollectTouchInput( float *pitch, float *yaw, qboolean filter );
 #endif
 void Test_RunWindowInsets( void );
+void Test_RunCrosshair( void );
 
 #define TEST_LIST_0 \
 	Test_RunLibCommon(); \
@@ -81,7 +82,8 @@ void Test_RunWindowInsets( void );
 	Test_RunCon(); \
 	Test_RunWindowInsets(); \
 	Test_RunGamma(); \
-	Test_RunTouch();
+	Test_RunTouch(); \
+	Test_RunCrosshair();
 
 #define TEST_LIST_1 \
 	Test_RunImagelib(); \

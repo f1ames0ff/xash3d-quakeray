@@ -53,6 +53,14 @@ CVAR_DEFINE_AUTO( cl_timeout, "60", 0, "connect timeout (in-seconds)" );
 CVAR_DEFINE_AUTO( cl_nopred, "0", FCVAR_USERINFO, "disable client movement prediction" );
 static CVAR_DEFINE_AUTO( cl_nodelta, "0", 0, "disable delta-compression for server messages" );
 CVAR_DEFINE( cl_crosshair, "crosshair", "1", FCVAR_ARCHIVE, "show weapon chrosshair" );
+CVAR_DEFINE( cl_crosshair_mode, "cl_crosshair", "0", FCVAR_ARCHIVE, "custom crosshair style (0: default, 1: cross, 2: dot, 3: cross+dot)" );
+CVAR_DEFINE_AUTO( cl_crosshaircolor, "0 255 0", FCVAR_ARCHIVE, "custom crosshair color (\"R G B [A]\", \"#RRGGBB[AA]\", or color name)" );
+CVAR_DEFINE_AUTO( cl_crosshairsize, "6", FCVAR_ARCHIVE, "custom crosshair arm length in pixels" );
+CVAR_DEFINE_AUTO( cl_crosshairthickness, "2", FCVAR_ARCHIVE, "custom crosshair line thickness in pixels" );
+CVAR_DEFINE_AUTO( cl_crosshairgap, "3", FCVAR_ARCHIVE, "custom crosshair center gap in pixels" );
+CVAR_DEFINE_AUTO( cl_crosshairalpha, "255", FCVAR_ARCHIVE, "custom crosshair opacity (0-255)" );
+CVAR_DEFINE_AUTO( cl_crosshairoutline, "1", FCVAR_ARCHIVE, "draw 1px black outline around custom crosshair" );
+CVAR_DEFINE_AUTO( cl_crosshairrecoil, "1", FCVAR_ARCHIVE, "follow weapon recoil with custom crosshair (0: off, 1: on)" );
 static CVAR_DEFINE_AUTO( cl_cmdbackup, "10", FCVAR_ARCHIVE, "how many additional history commands are sent" );
 CVAR_DEFINE_AUTO( cl_showerror, "0", FCVAR_ARCHIVE, "show prediction error" );
 CVAR_DEFINE_AUTO( cl_bmodelinterp, "1", 0, "enable bmodel interpolation" );
@@ -1629,6 +1637,11 @@ void CL_ClearState( void )
 	MSG_Clear( &cls.netchan.message );
 	memset( &clgame.fade, 0, sizeof( clgame.fade ));
 	memset( &clgame.shake, 0, sizeof( clgame.shake ));
+	clgame.serverHideWeaponFlags = 0;
+	clgame.crosshairSuppressed = false;
+	clgame.crosshairSpread[0] = clgame.crosshairSpread[1] = 0.0f;
+	clgame.crosshairSpreadTime = 0.0;
+	clgame.crosshairLastViewmodel = 0;
 	clgame.mapname[0] = '\0';
 	Cvar_DirectFullSet( &cl_background, "0", FCVAR_READ_ONLY );
 	cl.maxclients = 1; // allow to drawing player in menu
@@ -3699,6 +3712,14 @@ static void CL_InitLocal( void )
 
 	// register our variables
 	Cvar_RegisterVariable( &cl_crosshair );
+	Cvar_RegisterVariable( &cl_crosshair_mode );
+	Cvar_RegisterVariable( &cl_crosshaircolor );
+	Cvar_RegisterVariable( &cl_crosshairsize );
+	Cvar_RegisterVariable( &cl_crosshairthickness );
+	Cvar_RegisterVariable( &cl_crosshairgap );
+	Cvar_RegisterVariable( &cl_crosshairalpha );
+	Cvar_RegisterVariable( &cl_crosshairoutline );
+	Cvar_RegisterVariable( &cl_crosshairrecoil );
 	Cvar_RegisterVariable( &cl_nodelta );
 	Cvar_RegisterVariable( &cl_idealpitchscale );
 	Cvar_RegisterVariable( &cl_solid_players );

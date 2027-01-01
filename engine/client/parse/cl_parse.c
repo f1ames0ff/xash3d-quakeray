@@ -2287,7 +2287,9 @@ void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto )
 
 	if( clgame.msg[i].func )
 	{
+		CL_FilterCrosshairUserMsg( clgame.msg[i].name, iSize, pbuf );
 		clgame.msg[i].func( clgame.msg[i].name, iSize, pbuf );
+		CL_PostCrosshairUserMsg( clgame.msg[i].name );
 
 #ifdef HACKS_RELATED_HLMODS
 		// run final credits for Half-Life because hl1 doesn't have call END_SECTION
