@@ -1313,6 +1313,114 @@ static void CL_ApplyCrosshairScreenCoords( const int viewport[4], const vec3_t s
 	*outY = bound( viewport[1], y, viewport[1] + viewport[3] - 1 );
 }
 
+void CL_OnTeamInfoUserMsg( const char *pszName, int iSize, void *pbuf )
+{
+	const byte *buf;
+	int slot, maxCopy, len = 0;
+
+	if( !pszName || !pbuf || iSize < 2 || Q_strcmp( pszName, "TeamInfo" ))
+		return;
+
+	buf = (const byte *)pbuf;
+	slot = (int)buf[0] - 1;
+	if( slot < 0 || slot >= MAX_CLIENTS )
+		return;
+
+	maxCopy = Q_min( iSize - 1, (int)sizeof( clgame.playerTeam[slot] ) - 1 );
+	while( len < maxCopy && buf[1 + len] != '\0' )
+	{
+		clgame.playerTeam[slot][len] = (char)buf[1 + len];
+		len++;
+	}
+	clgame.playerTeam[slot][len] = '\0';
+}
+
+static const char *CL_InferCsTeamFromModel( const char *model )
+{
+	if( !model || !model[0] )
+		return "";
+
+	if( !Q_stricmp( model, "terror" ) || !Q_stricmp( model, "leet" )
+		|| !Q_stricmp( model, "arctic" ) || !Q_stricmp( model, "guerilla" ))
+		return "TERRORIST";
+
+	if( !Q_stricmp( model, "urban" ) || !Q_stricmp( model, "gsg9" )
+		|| !Q_stricmp( model, "sas" ) || !Q_stricmp( model, "gign" )
+		|| !Q_stricmp( model, "vip" ))
+		return "CT";
+
+	return "";
+}
+
+static const char *CL_ResolvePlayerTeam( int slot )
+{
+	const char *uiTeam;
+
+	if( slot < 0 || slot >= MAX_CLIENTS )
+		return "";
+
+	if( clgame.playerTeam[slot][0] )
+		return clgame.playerTeam[slot];
+
+	uiTeam = Info_ValueForKey( cl.players[slot].userinfo, "team" );
+	if( uiTeam && uiTeam[0] )
+		return uiTeam;
+
+	if( CL_IsCsCrosshairMod())
+		return CL_InferCsTeamFromModel( cl.players[slot].model );
+
+	return "";
+}
+
+static qboolean CL_IsUnassignedTeam( const char *team )
+{
+	return ( !team || !team[0] || !Q_stricmp( team, "UNASSIGNED" ));
+}
+
+static int CL_ClassifyTeamRelation( const char *localTeam, const char *targetTeam, qboolean ffaMode )
+{
+	qboolean localActive;
+
+	if( targetTeam && !Q_stricmp( targetTeam, "SPECTATOR" ))
+		return PLAYER_RELATION_NONE;
+
+	if( ffaMode )
+		return PLAYER_RELATION_ENEMY;
+
+	localActive = !CL_IsUnassignedTeam( localTeam ) && Q_stricmp( localTeam, "SPECTATOR" );
+	if( localActive )
+	{
+		if( !CL_IsUnassignedTeam( targetTeam ) && !Q_stricmp( localTeam, targetTeam ))
+			return PLAYER_RELATION_ALLY;
+		return PLAYER_RELATION_ENEMY;
+	}
+
+	if( targetTeam && !Q_stricmp( targetTeam, "CT" ))
+		return PLAYER_RELATION_ALLY;
+	if( targetTeam && !Q_stricmp( targetTeam, "TERRORIST" ))
+		return PLAYER_RELATION_ENEMY;
+
+	return PLAYER_RELATION_ENEMY;
+}
+
+int CL_GetPlayerRelation( int entIndex )
+{
+	int slot;
+	qboolean ffaMode;
+
+	if( !( r_promode.value > 0.0f ))
+		return PLAYER_RELATION_NONE;
+
+	slot = entIndex - 1;
+	if( slot < 0 || slot >= MAX_CLIENTS || slot >= cl.maxclients )
+		return PLAYER_RELATION_NONE;
+
+	if( slot == cl.playernum )
+		return PLAYER_RELATION_NONE;
+
+	ffaMode = ( r_promode.value >= 3.0f ) ? true : false;
+	return CL_ClassifyTeamRelation( CL_ResolvePlayerTeam( cl.playernum ), CL_ResolvePlayerTeam( slot ), ffaMode );
+}
 
 /*
 ====================
@@ -4732,7 +4840,6 @@ qboolean CL_LoadProgs( const char *name )
 	return true;
 }
 
-
 #if XASH_ENGINE_TESTS
 #include "tests.h"
 
@@ -5146,4 +5253,136 @@ void Test_RunCrosshair( void )
 	TASSERT( x == 640 && y == 360 );
 }
 
+static int Test_MockProModeUserMsg( const char *pszName, int iSize, void *pbuf )
+{
+	(void)pszName;
+	(void)iSize;
+	(void)pbuf;
+	return 1;
+}
+
+void Test_RunProMode( void )
+{
+	byte msgBuf[40];
+
+	TASSERT_STR( r_promode.string, "1" );
+	TASSERT( FBitSet( r_promode.flags, FCVAR_ARCHIVE ) != 0 );
+
+	// CL_ClassifyTeamRelation matrix
+	TASSERT_EQi( CL_ClassifyTeamRelation( "CT", "TERRORIST", false ), PLAYER_RELATION_ENEMY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "CT", "CT", false ), PLAYER_RELATION_ALLY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "TERRORIST", "CT", false ), PLAYER_RELATION_ENEMY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "TERRORIST", "TERRORIST", false ), PLAYER_RELATION_ALLY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "SPECTATOR", "TERRORIST", false ), PLAYER_RELATION_ENEMY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "SPECTATOR", "CT", false ), PLAYER_RELATION_ALLY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "CT", "SPECTATOR", false ), PLAYER_RELATION_NONE );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "red", "red", false ), PLAYER_RELATION_ALLY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "red", "blue", false ), PLAYER_RELATION_ENEMY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "", "", false ), PLAYER_RELATION_ENEMY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "TERRORIST", "TERRORIST", true ), PLAYER_RELATION_ENEMY );
+	TASSERT_EQi( CL_ClassifyTeamRelation( "TERRORIST", "SPECTATOR", true ), PLAYER_RELATION_NONE );
+
+	// CL_OnTeamInfoUserMsg & CL_GetPlayerRelation
+	{
+		float savedProMode = r_promode.value;
+		int savedMaxclients = cl.maxclients;
+		int savedPlayernum = cl.playernum;
+		player_info_t savedPlayers[3];
+		char savedTeams[3][sizeof( clgame.playerTeam[0] )];
+		cl_user_message_t savedMsg[2] = { clgame.msg[0], clgame.msg[1] };
+
+		memcpy( savedPlayers, cl.players, sizeof( savedPlayers ));
+		memcpy( savedTeams, clgame.playerTeam, sizeof( savedTeams ));
+		memset( cl.players, 0, sizeof( savedPlayers ));
+		memset( clgame.playerTeam, 0, sizeof( savedTeams ));
+		memset( &clgame.msg[0], 0, sizeof( clgame.msg[0] ) * 2 );
+
+		cl.maxclients = 8;
+		cl.playernum = 0;
+		r_promode.value = 1.0f;
+
+		// valid messages
+		msgBuf[0] = 1;
+		memcpy( msgBuf + 1, "TERRORIST", 10 );
+		CL_OnTeamInfoUserMsg( "TeamInfo", 11, msgBuf );
+		TASSERT_STR( clgame.playerTeam[0], "TERRORIST" );
+
+		msgBuf[0] = 2;
+		memcpy( msgBuf + 1, "CT", 3 );
+		CL_OnTeamInfoUserMsg( "TeamInfo", 4, msgBuf );
+		TASSERT_STR( clgame.playerTeam[1], "CT" );
+
+		// unterminated buffer truncated cleanly
+		msgBuf[0] = 3;
+		memcpy( msgBuf + 1, "TERRORIST", 9 );
+		CL_OnTeamInfoUserMsg( "TeamInfo", 10, msgBuf );
+		TASSERT_STR( clgame.playerTeam[2], "TERRORIST" );
+
+		// invalid inputs ignored
+		msgBuf[0] = 1;
+		msgBuf[1] = 'X';
+		CL_OnTeamInfoUserMsg( "TeamInfo", 1, msgBuf );
+		TASSERT_STR( clgame.playerTeam[0], "TERRORIST" );
+		CL_OnTeamInfoUserMsg( "OtherMsg", 4, msgBuf );
+		TASSERT_STR( clgame.playerTeam[0], "TERRORIST" );
+		msgBuf[0] = 0;
+		CL_OnTeamInfoUserMsg( "TeamInfo", 4, msgBuf );
+		msgBuf[0] = 255;
+		CL_OnTeamInfoUserMsg( "TeamInfo", 4, msgBuf );
+
+		// relation checks
+		TASSERT_EQi( CL_GetPlayerRelation( 1 ), PLAYER_RELATION_NONE ); // self
+		TASSERT_EQi( CL_GetPlayerRelation( 2 ), PLAYER_RELATION_ENEMY ); // T vs CT
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_ALLY ); // T vs T
+		TASSERT_EQi( CL_GetPlayerRelation( 0 ), PLAYER_RELATION_NONE ); // out of range
+		TASSERT_EQi( CL_GetPlayerRelation( 99 ), PLAYER_RELATION_NONE ); // out of range
+
+		// disabled
+		r_promode.value = 0.0f;
+		TASSERT_EQi( CL_GetPlayerRelation( 2 ), PLAYER_RELATION_NONE );
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_NONE );
+
+		// team colors mode (2) - not FFA
+		r_promode.value = 2.0f;
+		TASSERT_EQi( CL_GetPlayerRelation( 2 ), PLAYER_RELATION_ENEMY );
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_ALLY );
+
+		// FFA mode (3)
+		r_promode.value = 3.0f;
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_ENEMY );
+		msgBuf[0] = 3;
+		memcpy( msgBuf + 1, "SPECTATOR", 10 );
+		CL_OnTeamInfoUserMsg( "TeamInfo", 11, msgBuf );
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_NONE );
+
+		// userinfo "team" fallback when TeamInfo empty
+		r_promode.value = 1.0f;
+		memset( clgame.playerTeam, 0, sizeof( savedTeams ));
+		Info_SetValueForKey( cl.players[0].userinfo, "team", "red", sizeof( cl.players[0].userinfo ));
+		Info_SetValueForKey( cl.players[1].userinfo, "team", "blue", sizeof( cl.players[1].userinfo ));
+		Info_SetValueForKey( cl.players[2].userinfo, "team", "red", sizeof( cl.players[2].userinfo ));
+		TASSERT_EQi( CL_GetPlayerRelation( 2 ), PLAYER_RELATION_ENEMY );
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_ALLY );
+
+		// CS 1.6 model fallback when TeamInfo and userinfo "team" empty
+		memset( cl.players, 0, sizeof( savedPlayers ));
+		Q_strncpy( clgame.msg[0].name, "HideWeapon", sizeof( clgame.msg[0].name ));
+		clgame.msg[0].func = Test_MockProModeUserMsg;
+		Q_strncpy( clgame.msg[1].name, "Crosshair", sizeof( clgame.msg[1].name ));
+		clgame.msg[1].func = Test_MockProModeUserMsg;
+		Q_strncpy( cl.players[0].model, "sas", sizeof( cl.players[0].model ));
+		Q_strncpy( cl.players[1].model, "terror", sizeof( cl.players[1].model ));
+		Q_strncpy( cl.players[2].model, "gign", sizeof( cl.players[2].model ));
+		TASSERT_EQi( CL_GetPlayerRelation( 2 ), PLAYER_RELATION_ENEMY );
+		TASSERT_EQi( CL_GetPlayerRelation( 3 ), PLAYER_RELATION_ALLY );
+
+		r_promode.value = savedProMode;
+		cl.maxclients = savedMaxclients;
+		cl.playernum = savedPlayernum;
+		memcpy( cl.players, savedPlayers, sizeof( savedPlayers ));
+		memcpy( clgame.playerTeam, savedTeams, sizeof( savedTeams ));
+		clgame.msg[0] = savedMsg[0];
+		clgame.msg[1] = savedMsg[1];
+	}
+}
 #endif // XASH_ENGINE_TESTS

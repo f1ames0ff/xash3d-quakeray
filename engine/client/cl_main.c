@@ -1642,6 +1642,7 @@ void CL_ClearState( void )
 	clgame.crosshairSpread[0] = clgame.crosshairSpread[1] = 0.0f;
 	clgame.crosshairSpreadTime = 0.0;
 	clgame.crosshairLastViewmodel = 0;
+	memset( clgame.playerTeam, 0, sizeof( clgame.playerTeam ));
 	clgame.mapname[0] = '\0';
 	Cvar_DirectFullSet( &cl_background, "0", FCVAR_READ_ONLY );
 	cl.maxclients = 1; // allow to drawing player in menu

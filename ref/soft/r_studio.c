@@ -1793,6 +1793,75 @@ static void R_StudioDrawChromeMesh( short *ptricmds, vec3_t *pstudionorms, float
 }
 
 
+static qboolean R_IsProModePlayerModel( const studiohdr_t *hdr )
+{
+	const char *base, *slash, *bslash;
+
+	if( !hdr || !hdr->name[0] )
+		return false;
+
+	slash = Q_strrchr( hdr->name, '/' );
+	bslash = Q_strrchr( hdr->name, '\\' );
+	base = slash > bslash ? slash : bslash;
+	base = base ? ( base + 1 ) : hdr->name;
+
+	if( !Q_strnicmp( base, "p_", 2 ) || !Q_strnicmp( base, "w_", 2 ) || !Q_strnicmp( base, "v_", 2 ))
+		return false;
+
+	if( Q_stristr( hdr->name, "shield" ))
+		return false;
+
+	return true;
+}
+
+typedef enum
+{
+	PROMODE_OFF = 0,
+	PROMODE_FULLBRIGHT = 1,
+	PROMODE_TINTED = 2,
+} promode_kind_t;
+
+static promode_kind_t R_GetProMode( const cl_entity_t *e, const studiohdr_t *hdr, vec3_t outColor )
+{
+	int relation;
+	float promode = ( r_promode ) ? r_promode->value : 0.0f;
+
+	if( !( promode > 0.0f ))
+		return PROMODE_OFF;
+
+	if( !e || e == tr.viewent || !e->player )
+		return PROMODE_OFF;
+
+	if( e->curstate.renderfx == kRenderFxDeadPlayer || e->curstate.rendermode == kRenderTransAdd )
+		return PROMODE_OFF;
+
+	if( !R_IsProModePlayerModel( hdr ))
+		return PROMODE_OFF;
+
+	relation = (int)ENGINE_GET_PARM_( PARM_PLAYER_RELATION, e->index );
+	if( relation == PLAYER_RELATION_NONE )
+		return PROMODE_OFF;
+
+	if( promode < 2.0f )
+	{
+		VectorSet( outColor, 1.0f, 1.0f, 1.0f );
+		return PROMODE_FULLBRIGHT;
+	}
+
+	if( relation == PLAYER_RELATION_ENEMY )
+	{
+		VectorSet( outColor, 1.0f, 0.14f, 0.14f );
+		return PROMODE_TINTED;
+	}
+	if( relation == PLAYER_RELATION_ALLY )
+	{
+		VectorSet( outColor, 0.16f, 0.52f, 1.0f );
+		return PROMODE_TINTED;
+	}
+
+	return PROMODE_OFF;
+}
+
 /*
 ===============
 R_StudioDrawPoints
@@ -1866,9 +1935,19 @@ static void R_StudioDrawPoints( void )
 		R_StudioGenerateNormals();
 	}
 
+	vec3_t proColor = { 0 }, proLightDir = { 0 };
+	promode_kind_t proMode = R_GetProMode( RI.currententity, m_pStudioHeader, proColor );
+	int savedLocalLights = g_studio.numlocallights;
+	if( proMode == PROMODE_TINTED )
+	{
+		VectorScale( RI.vforward, -0.75f, proLightDir );
+		VectorMA( proLightDir, 0.66f, RI.vup, proLightDir );
+		VectorNormalize( proLightDir );
+	}
+
 	for( j = k = 0; j < m_pSubModel->nummesh; j++ )
 	{
-		g_nFaceFlags = ptexture[pskinref[pmesh[j].skinref]].flags | g_nForceFaceFlags;
+		g_nFaceFlags = ( proMode == PROMODE_TINTED ) ? 0 : ( ptexture[pskinref[pmesh[j].skinref]].flags | g_nForceFaceFlags );
 
 		// fill in sortedmesh info
 		g_studio.meshes[j].flags = g_nFaceFlags;
@@ -1877,7 +1956,33 @@ static void R_StudioDrawPoints( void )
 		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED | STUDIO_NF_ADDITIVE ))
 			need_sort = true;
 
-		if( RI.currententity->curstate.rendermode == kRenderTransAdd )
+		if( proMode == PROMODE_TINTED )
+		{
+			for( i = 0; i < pmesh[j].numnorms; i++, k++, pstudionorms++, pnormbone++ )
+			{
+				vec3_t worldNorm;
+				float ndotl, shade;
+
+				if( FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ))
+					VectorCopy( g_studio.norms[k], worldNorm );
+				else
+					Matrix3x4_VectorRotate( g_studio.bonestransform[*pnormbone], (float *)pstudionorms, worldNorm );
+
+				ndotl = bound( -1.0f, DotProduct( worldNorm, proLightDir ), 1.0f );
+				shade = 0.72f + 0.28f * ( 0.5f + 0.5f * ndotl );
+				VectorScale( proColor, shade, g_studio.lightvalues[k] );
+			}
+		}
+		else if( proMode == PROMODE_FULLBRIGHT )
+		{
+			for( i = 0; i < pmesh[j].numnorms; i++, k++, pstudionorms++, pnormbone++ )
+			{
+				if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
+					R_StudioSetupChrome( g_studio.chrome[k], *pnormbone, (float *)pstudionorms );
+				VectorSet( g_studio.lightvalues[k], 1.0f, 1.0f, 1.0f );
+			}
+		}
+		else if( RI.currententity->curstate.rendermode == kRenderTransAdd )
 		{
 			for( i = 0; i < pmesh[j].numnorms; i++, k++, pstudionorms++, pnormbone++ )
 			{
@@ -1911,6 +2016,9 @@ static void R_StudioDrawPoints( void )
 	// NOTE: rewind normals at start
 	pstudionorms = (vec3_t *)((byte *)m_pStudioHeader + m_pSubModel->normindex );
 
+	if( proMode != PROMODE_OFF )
+		g_studio.numlocallights = 0;
+
 	for( j = 0; j < m_pSubModel->nummesh; j++ )
 	{
 		float oldblend = tr.blend;
@@ -1920,10 +2028,19 @@ static void R_StudioDrawPoints( void )
 		pmesh = g_studio.meshes[j].mesh;
 		ptricmds = (short *)((byte *)m_pStudioHeader + pmesh->triindex );
 
-		g_nFaceFlags = ptexture[pskinref[pmesh->skinref]].flags | g_nForceFaceFlags;
+		g_nFaceFlags = ( proMode == PROMODE_TINTED ) ? 0 : ( ptexture[pskinref[pmesh->skinref]].flags | g_nForceFaceFlags );
 
 		s = 1.0f / (float)ptexture[pskinref[pmesh->skinref]].width;
 		t = 1.0f / (float)ptexture[pskinref[pmesh->skinref]].height;
+
+		if( proMode == PROMODE_TINTED )
+		{
+			GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+			R_StudioDrawNormalMesh( ptricmds, pstudionorms, s, t );
+			r_stats.c_studio_polys += pmesh->numtris;
+			tr.blend = oldblend;
+			continue;
+		}
 
 		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED ))
 		{
@@ -1971,6 +2088,8 @@ static void R_StudioDrawPoints( void )
 		r_stats.c_studio_polys += pmesh->numtris;
 		tr.blend = oldblend;
 	}
+
+	g_studio.numlocallights = savedLocalLights;
 }
 
 /*

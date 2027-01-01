@@ -1401,6 +1401,7 @@ static void CL_UpdateUserinfo( sizebuf_t *msg, connprotocol_t proto )
 		COM_ClearCustomizationList( &player->customdata, true );
 
 		memset( player, 0, sizeof( *player ));
+		clgame.playerTeam[slot][0] = '\0';
 	}
 
 	// in GoldSrc userinfo might be empty but userid is always sent as separate value
@@ -2288,6 +2289,7 @@ void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto )
 	if( clgame.msg[i].func )
 	{
 		CL_FilterCrosshairUserMsg( clgame.msg[i].name, iSize, pbuf );
+		CL_OnTeamInfoUserMsg( clgame.msg[i].name, iSize, pbuf );
 		clgame.msg[i].func( clgame.msg[i].name, iSize, pbuf );
 		CL_PostCrosshairUserMsg( clgame.msg[i].name );
 
