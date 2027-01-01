@@ -491,6 +491,11 @@ typedef struct
 	int		viewport[4];		// viewport sizes
 
 	client_draw_t	ds;			// draw2d stuff (hud, weaponmenu etc)
+	byte		serverHideWeaponFlags;	// last HideWeapon bitmask received from server
+	qboolean	crosshairSuppressed;	// HIDEHUD_CROSSHAIR injected into client.dll
+	vec2_t		crosshairSpread;	// decaying last-shot spread (right, up) for custom crosshair
+	double		crosshairSpreadTime;	// last host.realtime when crosshairSpread was updated
+	int		crosshairLastViewmodel;	// last viewmodel index to reset spread on weapon switch
 	screenfade_t	fade;			// screen fade
 	screen_shake_t	shake;			// screen shake
 	center_print_t	centerPrint;		// centerprint variables
@@ -702,6 +707,14 @@ extern convar_t	cl_showerror;
 extern convar_t	cl_nosmooth;
 extern convar_t	cl_smoothtime;
 extern convar_t	cl_crosshair;
+extern convar_t	cl_crosshair_mode;
+extern convar_t	cl_crosshaircolor;
+extern convar_t	cl_crosshairsize;
+extern convar_t	cl_crosshairthickness;
+extern convar_t	cl_crosshairgap;
+extern convar_t	cl_crosshairalpha;
+extern convar_t	cl_crosshairoutline;
+extern convar_t	cl_crosshairrecoil;
 extern convar_t	cl_testlights;
 extern convar_t	cl_cmdrate;
 extern convar_t	cl_updaterate;
@@ -955,6 +968,9 @@ qboolean CL_RequestMissingResources( void );
 void CL_RegisterResources( sizebuf_t *msg, connprotocol_t proto );
 void CL_ParseServerTime( sizebuf_t *msg, connprotocol_t proto );
 void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto );
+void CL_FilterCrosshairUserMsg( const char *pszName, int iSize, void *pbuf );
+void CL_PostCrosshairUserMsg( const char *pszName );
+void CL_OnCrosshairWeaponEvent( const char *name, const event_args_t *args );
 void CL_ParseTextMessage( sizebuf_t *msg );
 void CL_BatchResourceRequest( qboolean initialize );
 int CL_EstimateNeededResources( void );

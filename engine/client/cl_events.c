@@ -228,6 +228,7 @@ static qboolean CL_FireEvent( event_info_t *ei, int slot )
 			if( ev->func )
 			{
 				CL_DescribeEvent( ei, slot );
+				CL_OnCrosshairWeaponEvent( name, &ei->args );
 				ev->func( &ei->args );
 				return true;
 			}

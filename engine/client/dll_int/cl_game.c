@@ -810,6 +810,510 @@ static void GAME_EXPORT SPR_DisableScissor( void )
 	CL_DisableScissor( &clgame.ds.scissor );
 }
 
+#define CL_HIDEHUD_ALL		BIT( 2 )
+#define CL_HIDEHUD_CROSSHAIR	BIT( 6 )
+
+typedef enum crosshair_style_e
+{
+	CROSSHAIR_DEFAULT = 0,
+	CROSSHAIR_CROSS = 1,
+	CROSSHAIR_DOT = 2,
+	CROSSHAIR_CROSS_DOT = 3,
+} crosshair_style_t;
+
+typedef struct crosshair_rect_s
+{
+	int x, y, w, h;
+} crosshair_rect_t;
+
+static qboolean CL_IsCrosshairSpace( char c )
+{
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static size_t CL_TrimCrosshairString( const char *str, char *out, size_t outSize )
+{
+	const char *start = str;
+	const char *end;
+	size_t len;
+
+	if( !str || !out || outSize == 0 )
+		return 0;
+
+	while( *start && CL_IsCrosshairSpace( *start ))
+		start++;
+
+	len = Q_strlen( start );
+	end = start + len;
+	while( end > start && CL_IsCrosshairSpace( end[-1] ))
+		end--;
+
+	len = (size_t)( end - start );
+	if( len >= outSize )
+	{
+		out[0] = '\0';
+		return 0;
+	}
+
+	memcpy( out, start, len );
+	out[len] = '\0';
+	return len;
+}
+
+static crosshair_style_t CL_ParseCrosshairStyle( const char *str )
+{
+	char buf[32];
+
+	if( !CL_TrimCrosshairString( str, buf, sizeof( buf )))
+		return CROSSHAIR_DEFAULT;
+
+	if( !Q_stricmp( buf, "0" ) || !Q_stricmp( buf, "off" ) || !Q_stricmp( buf, "default" ))
+		return CROSSHAIR_DEFAULT;
+	if( !Q_stricmp( buf, "1" ) || !Q_stricmp( buf, "cross" ))
+		return CROSSHAIR_CROSS;
+	if( !Q_stricmp( buf, "2" ) || !Q_stricmp( buf, "dot" ))
+		return CROSSHAIR_DOT;
+	if( !Q_stricmp( buf, "3" ) || !Q_stricmp( buf, "crossdot" ) || !Q_stricmp( buf, "both" ))
+		return CROSSHAIR_CROSS_DOT;
+
+	return CROSSHAIR_DEFAULT;
+}
+
+static int CL_HexDigit( char c )
+{
+	if( c >= '0' && c <= '9' )
+		return c - '0';
+	if( c >= 'a' && c <= 'f' )
+		return 10 + ( c - 'a' );
+	if( c >= 'A' && c <= 'F' )
+		return 10 + ( c - 'A' );
+	return -1;
+}
+
+static qboolean CL_ParseCrosshairColor( const char *str, byte defaultAlpha, rgba_t out )
+{
+	static const struct
+	{
+		const char *name;
+		byte r, g, b;
+	} namedColors[] =
+	{
+		{ "white",   255, 255, 255 },
+		{ "black",   0,   0,   0   },
+		{ "red",     255, 0,   0   },
+		{ "green",   0,   255, 0   },
+		{ "blue",    0,   0,   255 },
+		{ "yellow",  255, 255, 0   },
+		{ "cyan",    0,   255, 255 },
+		{ "magenta", 255, 0,   255 },
+		{ "orange",  255, 165, 0   },
+		{ "pink",    255, 105, 180 },
+	};
+	char buf[64];
+	size_t len;
+
+	out[0] = 0;
+	out[1] = 255;
+	out[2] = 0;
+	out[3] = defaultAlpha;
+
+	len = CL_TrimCrosshairString( str, buf, sizeof( buf ));
+	if( len == 0 )
+		return false;
+
+	for( size_t i = 0; i < ARRAYSIZE( namedColors ); i++ )
+	{
+		if( !Q_stricmp( buf, namedColors[i].name ))
+		{
+			out[0] = namedColors[i].r;
+			out[1] = namedColors[i].g;
+			out[2] = namedColors[i].b;
+			out[3] = defaultAlpha;
+			return true;
+		}
+	}
+
+	if( buf[0] == '#' )
+	{
+		int vals[8];
+
+		if( len != 7 && len != 9 )
+			return false;
+
+		for( size_t i = 1; i < len; i++ )
+		{
+			vals[i - 1] = CL_HexDigit( buf[i] );
+			if( vals[i - 1] < 0 )
+				return false;
+		}
+
+		out[0] = (byte)(( vals[0] << 4 ) | vals[1] );
+		out[1] = (byte)(( vals[2] << 4 ) | vals[3] );
+		out[2] = (byte)(( vals[4] << 4 ) | vals[5] );
+		out[3] = ( len == 9 ) ? (byte)(( vals[6] << 4 ) | vals[7] ) : defaultAlpha;
+		return true;
+	}
+
+	int r = 0, g = 0, b = 0, a = defaultAlpha;
+	int count = sscanf( buf, "%d %d %d %d", &r, &g, &b, &a );
+	if( count == 3 || count == 4 )
+	{
+		out[0] = (byte)bound( 0, r, 255 );
+		out[1] = (byte)bound( 0, g, 255 );
+		out[2] = (byte)bound( 0, b, 255 );
+		out[3] = ( count == 4 ) ? (byte)bound( 0, a, 255 ) : defaultAlpha;
+		return true;
+	}
+
+	return false;
+}
+
+static int CL_BuildCrosshairRects( crosshair_style_t style, int cx, int cy, int size, int thickness, int gap, crosshair_rect_t *rects, int maxRects )
+{
+	int count = 0;
+
+	if( !rects || maxRects <= 0 )
+		return 0;
+
+	thickness = bound( 1, thickness, 64 );
+	size = bound( 1, size, 128 );
+	gap = bound( 0, gap, 128 );
+
+	if( style == CROSSHAIR_DOT )
+	{
+		int dot = bound( 1, Q_max( thickness, ( size + 1 ) / 2 ), 64 );
+		rects[count++] = (crosshair_rect_t){ cx - ( dot / 2 ), cy - ( dot / 2 ), dot, dot };
+		return count;
+	}
+
+	if( style != CROSSHAIR_CROSS && style != CROSSHAIR_CROSS_DOT )
+		return 0;
+
+	int x0 = cx - ( thickness / 2 );
+	int y0 = cy - ( thickness / 2 );
+
+	if( count < maxRects )
+		rects[count++] = (crosshair_rect_t){ x0 - gap - size, y0, size, thickness };
+	if( count < maxRects )
+		rects[count++] = (crosshair_rect_t){ x0 + thickness + gap, y0, size, thickness };
+	if( count < maxRects )
+		rects[count++] = (crosshair_rect_t){ x0, y0 - gap - size, thickness, size };
+	if( count < maxRects )
+		rects[count++] = (crosshair_rect_t){ x0, y0 + thickness + gap, thickness, size };
+
+	if(( style == CROSSHAIR_CROSS_DOT || gap == 0 ) && count < maxRects )
+		rects[count++] = (crosshair_rect_t){ x0, y0, thickness, thickness };
+
+	return count;
+}
+
+static void CL_DrawCustomCrosshair( crosshair_style_t style, int cx, int cy )
+{
+	static rgba_t cachedColor = { 0, 255, 0, 255 };
+	static qboolean colorInitialized = false;
+	crosshair_rect_t rects[5];
+
+	if( !colorInitialized || FBitSet( cl_crosshaircolor.flags | cl_crosshairalpha.flags, FCVAR_CHANGED ))
+	{
+		byte defaultAlpha = (byte)bound( 0, (int)cl_crosshairalpha.value, 255 );
+		CL_ParseCrosshairColor( cl_crosshaircolor.string, defaultAlpha, cachedColor );
+		ClearBits( cl_crosshaircolor.flags, FCVAR_CHANGED );
+		ClearBits( cl_crosshairalpha.flags, FCVAR_CHANGED );
+		colorInitialized = true;
+	}
+
+	if( cachedColor[3] == 0 )
+		return;
+
+	int numRects = CL_BuildCrosshairRects( style, cx, cy, (int)cl_crosshairsize.value, (int)cl_crosshairthickness.value, (int)cl_crosshairgap.value, rects, ARRAYSIZE( rects ));
+	if( numRects <= 0 )
+		return;
+
+	if( cl_crosshairoutline.value != 0.0f )
+	{
+		for( int i = 0; i < numRects; i++ )
+			ref.dllFuncs.FillRGBA( kRenderTransTexture, rects[i].x - 1, rects[i].y - 1, rects[i].w + 2, rects[i].h + 2, 0, 0, 0, cachedColor[3] );
+	}
+
+	for( int i = 0; i < numRects; i++ )
+		ref.dllFuncs.FillRGBA( kRenderTransTexture, rects[i].x, rects[i].y, rects[i].w, rects[i].h, cachedColor[0], cachedColor[1], cachedColor[2], cachedColor[3] );
+
+	ref.dllFuncs.Color4ub( 255, 255, 255, 255 );
+}
+
+static cl_user_message_t *CL_FindHookedUserMessage( const char *pszName )
+{
+	if( !pszName || !*pszName )
+		return NULL;
+
+	for( int i = 0; i < MAX_USER_MESSAGES && clgame.msg[i].name[0]; i++ )
+	{
+		if( !Q_strcmp( clgame.msg[i].name, pszName ) && clgame.msg[i].func != NULL )
+			return &clgame.msg[i];
+	}
+
+	return NULL;
+}
+
+static qboolean CL_IsCsCrosshairMod( void )
+{
+	if( !CL_FindHookedUserMessage( "HideWeapon" ))
+		return false;
+
+	if( CL_FindHookedUserMessage( "Crosshair" ) != NULL )
+		return true;
+
+	if( Cvar_FindVar( "cl_dynamiccrosshair" ) != NULL )
+		return true;
+
+	if( GI && ( !Q_stricmp( GI->gamefolder, "cstrike" ) || !Q_stricmp( GI->gamefolder, "czero" )))
+		return true;
+
+	return false;
+}
+
+static byte CL_ComputeHideWeaponFlags( byte serverFlags, qboolean suppress )
+{
+	return suppress ? (byte)( serverFlags | CL_HIDEHUD_CROSSHAIR ) : serverFlags;
+}
+
+static void CL_SyncCrosshairSuppression( void )
+{
+	qboolean wantSuppress = ( CL_ParseCrosshairStyle( cl_crosshair_mode.string ) != CROSSHAIR_DEFAULT ) && CL_IsCsCrosshairMod();
+
+	if( wantSuppress == clgame.crosshairSuppressed )
+		return;
+
+	cl_user_message_t *hideMsg = CL_FindHookedUserMessage( "HideWeapon" );
+	if( hideMsg != NULL )
+	{
+		byte effective = CL_ComputeHideWeaponFlags( clgame.serverHideWeaponFlags, wantSuppress );
+		hideMsg->func( hideMsg->name, 1, &effective );
+	}
+
+	clgame.crosshairSuppressed = wantSuppress;
+}
+
+void CL_FilterCrosshairUserMsg( const char *pszName, int iSize, void *pbuf )
+{
+	if( !pszName || !pbuf || iSize != 1 || Q_strcmp( pszName, "HideWeapon" ))
+		return;
+
+	byte *flags = (byte *)pbuf;
+	clgame.serverHideWeaponFlags = *flags;
+
+	qboolean suppress = ( CL_ParseCrosshairStyle( cl_crosshair_mode.string ) != CROSSHAIR_DEFAULT ) && CL_IsCsCrosshairMod();
+	*flags = CL_ComputeHideWeaponFlags( clgame.serverHideWeaponFlags, suppress );
+	clgame.crosshairSuppressed = suppress;
+}
+
+void CL_PostCrosshairUserMsg( const char *pszName )
+{
+	if( !pszName )
+		return;
+
+	if( !Q_strcmp( pszName, "ResetHUD" ) || !Q_strcmp( pszName, "InitHUD" ))
+	{
+		clgame.serverHideWeaponFlags = 0;
+		clgame.crosshairSuppressed = false;
+		CL_SyncCrosshairSuppression();
+	}
+}
+
+
+static qboolean CL_ParseCsWeaponEventSpread( const char *eventName, const event_args_t *args, float *outRight, float *outUp )
+{
+	static const char *const kStandardBulletEvents[] =
+	{
+		"ak47.sc", "aug.sc", "awp.sc", "deagle.sc", "famas.sc",
+		"fiveseven.sc", "g3sg1.sc", "galil.sc", "glock18.sc", "m249.sc",
+		"m4a1.sc", "mac10.sc", "mp5n.sc", "p228.sc", "p90.sc",
+		"sg550.sc", "sg552.sc", "tmp.sc", "ump45.sc", "usp.sc"
+	};
+	const char *ev;
+	float sx = 0.0f, sy = 0.0f;
+	qboolean matched = false;
+
+	if( !eventName || !args || !outRight || !outUp )
+		return false;
+
+	if( Q_strnicmp( eventName, "events/", 7 ))
+		return false;
+
+	ev = eventName + 7;
+
+	if( !Q_stricmp( ev, "elite_left.sc" ) || !Q_stricmp( ev, "elite_right.sc" ))
+	{
+		sx = args->fparam2;
+		sy = args->iparam1 / 100.0f;
+		matched = true;
+	}
+	else if( !Q_stricmp( ev, "scout.sc" ))
+	{
+		sx = args->fparam1 / 1000.0f;
+		sy = args->fparam2 / 1000.0f;
+		matched = true;
+	}
+	else
+	{
+		for( size_t i = 0; i < ARRAYSIZE( kStandardBulletEvents ); i++ )
+		{
+			if( !Q_stricmp( ev, kStandardBulletEvents[i] ))
+			{
+				sx = args->fparam1;
+				sy = args->fparam2;
+				matched = true;
+				break;
+			}
+		}
+	}
+
+	if( !matched )
+		return false;
+
+	if( !( sx >= -1e6f && sx <= 1e6f ) || !( sy >= -1e6f && sy <= 1e6f ))
+		return false;
+
+	*outRight = bound( -0.35f, sx, 0.35f );
+	*outUp = bound( -0.35f, sy, 0.35f );
+	return true;
+}
+
+void CL_OnCrosshairWeaponEvent( const char *name, const event_args_t *args )
+{
+	float sx, sy;
+
+	if( !name || !args || !CL_IsCsCrosshairMod())
+		return;
+
+	if( args->entindex != ( cl.playernum + 1 ))
+		return;
+
+	if( !( cl_crosshairrecoil.value > 0.0f ))
+		return;
+
+	if( CL_ParseCsWeaponEventSpread( name, args, &sx, &sy ))
+	{
+		clgame.crosshairSpread[0] = sx;
+		clgame.crosshairSpread[1] = sy;
+		clgame.crosshairSpreadTime = host.realtime;
+		clgame.crosshairLastViewmodel = cl.local.viewmodel;
+	}
+}
+
+static void CL_DecayCrosshairSpread( vec2_t spread, float dt )
+{
+	float len, newLen, scale;
+
+	if( !spread || !( dt > 0.0f && dt <= 1.0f ))
+		return;
+
+	len = sqrtf( spread[0] * spread[0] + spread[1] * spread[1] );
+	if( len <= 1e-6f )
+	{
+		spread[0] = 0.0f;
+		spread[1] = 0.0f;
+		return;
+	}
+
+	newLen = len - ( 0.008f + len * 4.5f ) * dt;
+	if( newLen <= 0.0f )
+	{
+		spread[0] = 0.0f;
+		spread[1] = 0.0f;
+		return;
+	}
+
+	scale = newLen / len;
+	spread[0] *= scale;
+	spread[1] *= scale;
+}
+
+static void CL_UpdateCrosshairSpread( void )
+{
+	double dt;
+
+	if( cl.local.health <= 0 || cl.viewentity != ( cl.playernum + 1 ) || cl.intermission
+		|| !( cl_crosshairrecoil.value > 0.0f ) || cl.local.viewmodel != clgame.crosshairLastViewmodel )
+	{
+		clgame.crosshairSpread[0] = 0.0f;
+		clgame.crosshairSpread[1] = 0.0f;
+		clgame.crosshairLastViewmodel = cl.local.viewmodel;
+		clgame.crosshairSpreadTime = host.realtime;
+		return;
+	}
+
+	if( cl.paused )
+	{
+		clgame.crosshairSpreadTime = host.realtime;
+		return;
+	}
+
+	dt = host.realtime - clgame.crosshairSpreadTime;
+	clgame.crosshairSpreadTime = host.realtime;
+	if( dt > 0.0 )
+		CL_DecayCrosshairSpread( clgame.crosshairSpread, (float)Q_min( dt, 0.1 ));
+}
+
+static qboolean CL_CalcCrosshairRecoilPoint( const vec3_t vieworg, const vec3_t viewangles, const vec3_t punchangle, const vec2_t spread, float recoilScale, vec3_t outPoint )
+{
+	vec3_t angles, forward, right, up, dir;
+	float sx = 0.0f, sy = 0.0f;
+
+	if( !( recoilScale > 0.0f && recoilScale <= 1e6f ))
+		return false;
+
+	if( !( punchangle[PITCH] >= -360.0f && punchangle[PITCH] <= 360.0f )
+		|| !( punchangle[YAW] >= -360.0f && punchangle[YAW] <= 360.0f ))
+		return false;
+
+	if( spread != NULL )
+	{
+		if( spread[0] >= -1.0f && spread[0] <= 1.0f )
+			sx = spread[0];
+		if( spread[1] >= -1.0f && spread[1] <= 1.0f )
+			sy = spread[1];
+	}
+
+	if( punchangle[PITCH] == 0.0f && punchangle[YAW] == 0.0f && sx == 0.0f && sy == 0.0f )
+		return false;
+
+	recoilScale = bound( 0.0f, recoilScale, 4.0f );
+
+	angles[PITCH] = viewangles[PITCH] + punchangle[PITCH] * recoilScale;
+	angles[YAW] = viewangles[YAW] + punchangle[YAW] * recoilScale;
+	angles[ROLL] = viewangles[ROLL];
+
+	AngleVectors( angles, forward, right, up );
+	VectorCopy( forward, dir );
+	VectorMA( dir, sx * recoilScale, right, dir );
+	VectorMA( dir, sy * recoilScale, up, dir );
+	VectorMA( vieworg, 64.0f, dir, outPoint );
+	return true;
+}
+
+static void CL_ApplyCrosshairScreenCoords( const int viewport[4], const vec3_t screen, qboolean behind, int *outX, int *outY )
+{
+	int cx = viewport[0] + ( viewport[2] >> 1 );
+	int cy = viewport[1] + ( viewport[3] >> 1 );
+
+	if( behind || viewport[2] <= 0 || viewport[3] <= 0
+		|| !( screen[0] >= -1e6f && screen[0] <= 1e6f )
+		|| !( screen[1] >= -1e6f && screen[1] <= 1e6f ))
+	{
+		*outX = cx;
+		*outY = cy;
+		return;
+	}
+
+	int x = cx + Q_rint(( viewport[2] * 0.5f ) * screen[0] );
+	int y = cy - Q_rint(( viewport[3] * 0.5f ) * screen[1] );
+
+	*outX = bound( viewport[0], x, viewport[0] + viewport[2] - 1 );
+	*outY = bound( viewport[1], y, viewport[1] + viewport[3] - 1 );
+}
+
+
 /*
 ====================
 CL_DrawCrosshair
@@ -821,20 +1325,57 @@ static void CL_DrawCrosshair( void )
 {
 	int	x, y, width, height;
 	float xscale, yscale;
+	crosshair_style_t style = CL_ParseCrosshairStyle( cl_crosshair_mode.string );
 
-	if( !clgame.ds.pCrosshair || !cl_crosshair.value )
-		return;
+	CL_UpdateCrosshairSpread();
 
 	// any camera on or client is died
 	if( cl.local.health <= 0 || cl.viewentity != ( cl.playernum + 1 ))
 		return;
 
-	// get crosshair dimension
-	width = clgame.ds.rcCrosshair.right - clgame.ds.rcCrosshair.left;
-	height = clgame.ds.rcCrosshair.bottom - clgame.ds.rcCrosshair.top;
+	if( style == CROSSHAIR_DEFAULT )
+	{
+		if( !clgame.ds.pCrosshair || !cl_crosshair.value )
+			return;
+	}
+	else if( cl.background || cl.intermission )
+	{
+		return;
+	}
+	else if( CL_IsCsCrosshairMod() && (( cl.local.scr_fov > 0.0f && cl.local.scr_fov <= 40.0f ) || FBitSet( clgame.serverHideWeaponFlags, CL_HIDEHUD_ALL )))
+	{
+		return;
+	}
 
 	x = clgame.viewport[0] + ( clgame.viewport[2] >> 1 );
 	y = clgame.viewport[1] + ( clgame.viewport[3] >> 1 );
+
+	if( style != CROSSHAIR_DEFAULT )
+	{
+		vec3_t point, screen;
+
+		if( CL_CalcCrosshairRecoilPoint( refState.vieworg, refState.viewangles, cl.punchangle, clgame.crosshairSpread, cl_crosshairrecoil.value, point ))
+		{
+			int behind = ref.dllFuncs.WorldToScreen( point, screen );
+			CL_ApplyCrosshairScreenCoords( clgame.viewport, screen, behind != 0, &x, &y );
+		}
+		else if( !VectorIsNull( cl.crosshairangle ))
+		{
+			vec3_t	angles;
+			vec3_t	forward;
+
+			VectorAdd( refState.viewangles, cl.crosshairangle, angles );
+			AngleVectors( angles, forward, NULL, NULL );
+			VectorAdd( refState.vieworg, forward, point );
+			ref.dllFuncs.WorldToScreen( point, screen );
+
+			x += ( clgame.viewport[2] >> 1 ) * screen[0] + 0.5f;
+			y += ( clgame.viewport[3] >> 1 ) * screen[1] + 0.5f;
+		}
+
+		CL_DrawCustomCrosshair( style, x, y );
+		return;
+	}
 
 	// g-cont - cl.crosshairangle is the autoaim angle.
 	// if we're not using autoaim, just draw in the middle of the screen
@@ -852,6 +1393,10 @@ static void CL_DrawCrosshair( void )
 		x += ( clgame.viewport[2] >> 1 ) * screen[0] + 0.5f;
 		y += ( clgame.viewport[3] >> 1 ) * screen[1] + 0.5f;
 	}
+
+	// get crosshair dimension
+	width = clgame.ds.rcCrosshair.right - clgame.ds.rcCrosshair.left;
+	height = clgame.ds.rcCrosshair.bottom - clgame.ds.rcCrosshair.top;
 
 	// back to logical sizes
 	xscale = (float)clgame.scrInfo.iWidth / refState.width;
@@ -907,6 +1452,7 @@ void CL_DrawHUD( int state )
 	case CL_ACTIVE:
 		if( !cl.intermission )
 			CL_DrawScreenFade ();
+		CL_SyncCrosshairSuppression ();
 		CL_DrawCrosshair ();
 		CL_DrawCenterPrint ();
 		clgame.dllFuncs.pfnRedraw( cl.time, cl.intermission );
@@ -914,6 +1460,7 @@ void CL_DrawHUD( int state )
 		break;
 	case CL_PAUSED:
 		CL_DrawScreenFade ();
+		CL_SyncCrosshairSuppression ();
 		CL_DrawCrosshair ();
 		CL_DrawCenterPrint ();
 		clgame.dllFuncs.pfnRedraw( cl.time, cl.intermission );
@@ -1490,6 +2037,14 @@ pfnSPR_DrawHoles
 */
 static void GAME_EXPORT pfnSPR_DrawHoles( int frame, int x, int y, const wrect_t *prc )
 {
+	if( CL_ParseCrosshairStyle( cl_crosshair_mode.string ) != CROSSHAIR_DEFAULT
+		&& CL_IsCsCrosshairMod()
+		&& cl.local.scr_fov > 40.0f
+		&& clgame.ds.pSprite
+		&& !Q_stricmp( COM_FileWithoutPath( clgame.ds.pSprite->name ), "crosshairs.spr" ))
+		return;
+
+
 #if 1 // REFTODO
 	ref.dllFuncs.GL_SetRenderMode( kRenderTransColor );
 #else
@@ -4176,3 +4731,419 @@ qboolean CL_LoadProgs( const char *name )
 
 	return true;
 }
+
+
+#if XASH_ENGINE_TESTS
+#include "tests.h"
+
+static int g_testHideWeaponCalls;
+static int g_testHideWeaponSize;
+static byte g_testHideWeaponLastFlags;
+
+static int Test_MockHideWeaponMsg( const char *pszName, int iSize, void *pbuf )
+{
+	(void)pszName;
+	g_testHideWeaponCalls++;
+	g_testHideWeaponSize = iSize;
+	if( iSize == 1 && pbuf != NULL )
+		g_testHideWeaponLastFlags = *(const byte *)pbuf;
+	return 1;
+}
+
+static qboolean CL_CrosshairRectsOverlap( const crosshair_rect_t *a, const crosshair_rect_t *b )
+{
+	return a->x < b->x + b->w && a->x + a->w > b->x && a->y < b->y + b->h && a->y + a->h > b->y;
+}
+
+void Test_RunCrosshair( void )
+{
+	rgba_t c;
+	crosshair_rect_t rects[5];
+	cl_user_message_t savedMsg[2];
+	byte savedServerFlags;
+	qboolean savedSuppressed;
+	char *savedMode;
+	char modeOff[] = "0";
+	char modeOne[] = "1";
+	char modeTwo[] = "2";
+	const float nan_val = UintAsFloat( 0x7fc00000 );
+	const float inf_val = UintAsFloat( 0x7f800000 );
+	vec3_t vieworg = { 0.0f, 0.0f, 0.0f };
+	vec3_t viewangles = { 0.0f, 0.0f, 0.0f };
+	vec3_t punch;
+	vec3_t point, screen;
+	const int viewport[4] = { 0, 0, 1280, 720 };
+	int x, y;
+	byte msgBuf;
+	int n;
+
+	// style parsing
+	TASSERT_EQi( CL_ParseCrosshairStyle( "0" ), CROSSHAIR_DEFAULT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "off" ), CROSSHAIR_DEFAULT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "DEFAULT" ), CROSSHAIR_DEFAULT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "1" ), CROSSHAIR_CROSS );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "  Cross  " ), CROSSHAIR_CROSS );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "2" ), CROSSHAIR_DOT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "DOT" ), CROSSHAIR_DOT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "3" ), CROSSHAIR_CROSS_DOT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "crossdot" ), CROSSHAIR_CROSS_DOT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "both" ), CROSSHAIR_CROSS_DOT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "-1" ), CROSSHAIR_DEFAULT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "99" ), CROSSHAIR_DEFAULT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( "unknown" ), CROSSHAIR_DEFAULT );
+	TASSERT_EQi( CL_ParseCrosshairStyle( NULL ), CROSSHAIR_DEFAULT );
+
+	// RGB / RGBA / leading zeros / clamping
+	TASSERT( CL_ParseCrosshairColor( "10 20 30", 200, c ));
+	TASSERT( c[0] == 10 && c[1] == 20 && c[2] == 30 && c[3] == 200 );
+
+	TASSERT( CL_ParseCrosshairColor( "10 20 30 128", 200, c ));
+	TASSERT( c[0] == 10 && c[1] == 20 && c[2] == 30 && c[3] == 128 );
+
+	TASSERT( CL_ParseCrosshairColor( "080 090 005", 255, c ));
+	TASSERT( c[0] == 80 && c[1] == 90 && c[2] == 5 && c[3] == 255 );
+
+	TASSERT( CL_ParseCrosshairColor( "300 -5 10", 255, c ));
+	TASSERT( c[0] == 255 && c[1] == 0 && c[2] == 10 && c[3] == 255 );
+
+	// hex colors
+	TASSERT( CL_ParseCrosshairColor( "#ff8040", 210, c ));
+	TASSERT( c[0] == 255 && c[1] == 128 && c[2] == 64 && c[3] == 210 );
+
+	TASSERT( CL_ParseCrosshairColor( "#11223344", 210, c ));
+	TASSERT( c[0] == 0x11 && c[1] == 0x22 && c[2] == 0x33 && c[3] == 0x44 );
+
+	TASSERT( !CL_ParseCrosshairColor( "#12345z", 180, c ));
+	TASSERT( c[0] == 0 && c[1] == 255 && c[2] == 0 && c[3] == 180 );
+
+	TASSERT( !CL_ParseCrosshairColor( "#12345", 180, c ));
+	TASSERT( c[0] == 0 && c[1] == 255 && c[2] == 0 && c[3] == 180 );
+
+	// named colors
+	TASSERT( CL_ParseCrosshairColor( "white", 255, c ) && c[0] == 255 && c[1] == 255 && c[2] == 255 );
+	TASSERT( CL_ParseCrosshairColor( "black", 255, c ) && c[0] == 0 && c[1] == 0 && c[2] == 0 );
+	TASSERT( CL_ParseCrosshairColor( "red", 255, c ) && c[0] == 255 && c[1] == 0 && c[2] == 0 );
+	TASSERT( CL_ParseCrosshairColor( "green", 255, c ) && c[0] == 0 && c[1] == 255 && c[2] == 0 );
+	TASSERT( CL_ParseCrosshairColor( "blue", 255, c ) && c[0] == 0 && c[1] == 0 && c[2] == 255 );
+	TASSERT( CL_ParseCrosshairColor( "yellow", 255, c ) && c[0] == 255 && c[1] == 255 && c[2] == 0 );
+	TASSERT( CL_ParseCrosshairColor( "cyan", 255, c ) && c[0] == 0 && c[1] == 255 && c[2] == 255 );
+	TASSERT( CL_ParseCrosshairColor( "magenta", 255, c ) && c[0] == 255 && c[1] == 0 && c[2] == 255 );
+	TASSERT( CL_ParseCrosshairColor( "orange", 255, c ) && c[0] == 255 && c[1] == 165 && c[2] == 0 );
+	TASSERT( CL_ParseCrosshairColor( "PINK", 255, c ) && c[0] == 255 && c[1] == 105 && c[2] == 180 );
+
+	// garbage fallback
+	TASSERT( !CL_ParseCrosshairColor( "not_a_color", 150, c ));
+	TASSERT( c[0] == 0 && c[1] == 255 && c[2] == 0 && c[3] == 150 );
+
+	// rect generation: cross with gap > 0
+	n = CL_BuildCrosshairRects( CROSSHAIR_CROSS, 640, 360, 6, 2, 3, rects, ARRAYSIZE( rects ));
+	TASSERT_EQi( n, 4 );
+	for( int i = 0; i < n; i++ )
+	{
+		for( int j = i + 1; j < n; j++ )
+			TASSERT( !CL_CrosshairRectsOverlap( &rects[i], &rects[j] ));
+	}
+
+	// rect generation: cross with gap == 0 includes non-overlapping center
+	n = CL_BuildCrosshairRects( CROSSHAIR_CROSS, 640, 360, 6, 2, 0, rects, ARRAYSIZE( rects ));
+	TASSERT_EQi( n, 5 );
+	for( int i = 0; i < n; i++ )
+	{
+		for( int j = i + 1; j < n; j++ )
+			TASSERT( !CL_CrosshairRectsOverlap( &rects[i], &rects[j] ));
+	}
+
+	// rect generation: dot
+	n = CL_BuildCrosshairRects( CROSSHAIR_DOT, 640, 360, 6, 2, 3, rects, ARRAYSIZE( rects ));
+	TASSERT_EQi( n, 1 );
+	TASSERT( rects[0].w == 3 && rects[0].h == 3 );
+	TASSERT( rects[0].x == 639 && rects[0].y == 359 );
+
+	// rect generation: cross + dot
+	n = CL_BuildCrosshairRects( CROSSHAIR_CROSS_DOT, 640, 360, 6, 2, 3, rects, ARRAYSIZE( rects ));
+	TASSERT_EQi( n, 5 );
+	for( int i = 0; i < n; i++ )
+	{
+		for( int j = i + 1; j < n; j++ )
+			TASSERT( !CL_CrosshairRectsOverlap( &rects[i], &rects[j] ));
+	}
+
+	// HideWeapon flag helper
+	TASSERT_EQi( CL_ComputeHideWeaponFlags( 0x00, false ), 0x00 );
+	TASSERT_EQi( CL_ComputeHideWeaponFlags( 0x00, true ), 0x40 );
+	TASSERT_EQi( CL_ComputeHideWeaponFlags( 0x21, false ), 0x21 );
+	TASSERT_EQi( CL_ComputeHideWeaponFlags( 0x21, true ), 0x61 );
+	TASSERT_EQi( CL_ComputeHideWeaponFlags( 0x40, false ), 0x40 );
+	TASSERT_EQi( CL_ComputeHideWeaponFlags( 0x40, true ), 0x40 );
+
+	// HideWeapon interception, toggle sync, and ResetHUD re-suppression
+	savedMsg[0] = clgame.msg[0];
+	savedMsg[1] = clgame.msg[1];
+	savedServerFlags = clgame.serverHideWeaponFlags;
+	savedSuppressed = clgame.crosshairSuppressed;
+	savedMode = cl_crosshair_mode.string;
+
+	memset( &clgame.msg[0], 0, sizeof( clgame.msg[0] ) * 2 );
+	Q_strncpy( clgame.msg[0].name, "HideWeapon", sizeof( clgame.msg[0].name ));
+	clgame.msg[0].func = Test_MockHideWeaponMsg;
+	Q_strncpy( clgame.msg[1].name, "Crosshair", sizeof( clgame.msg[1].name ));
+	clgame.msg[1].func = Test_MockHideWeaponMsg;
+	clgame.serverHideWeaponFlags = 0;
+	clgame.crosshairSuppressed = false;
+	g_testHideWeaponCalls = 0;
+	g_testHideWeaponSize = 0;
+	g_testHideWeaponLastFlags = 0;
+
+	cl_crosshair_mode.string = modeOne;
+	CL_SyncCrosshairSuppression();
+	TASSERT_EQi( g_testHideWeaponCalls, 1 );
+	TASSERT_EQi( g_testHideWeaponSize, 1 );
+	TASSERT_EQi( g_testHideWeaponLastFlags, CL_HIDEHUD_CROSSHAIR );
+	TASSERT( clgame.crosshairSuppressed );
+
+	msgBuf = 0x05;
+	CL_FilterCrosshairUserMsg( "HideWeapon", 1, &msgBuf );
+	TASSERT_EQi( clgame.serverHideWeaponFlags, 0x05 );
+	TASSERT_EQi( msgBuf, 0x45 );
+	TASSERT( clgame.crosshairSuppressed );
+
+	cl_crosshair_mode.string = modeOff;
+	CL_SyncCrosshairSuppression();
+	TASSERT_EQi( g_testHideWeaponCalls, 2 );
+	TASSERT_EQi( g_testHideWeaponLastFlags, 0x05 );
+	TASSERT( !clgame.crosshairSuppressed );
+
+	cl_crosshair_mode.string = modeTwo;
+	CL_PostCrosshairUserMsg( "ResetHUD" );
+	TASSERT_EQi( clgame.serverHideWeaponFlags, 0 );
+	TASSERT_EQi( g_testHideWeaponCalls, 3 );
+	TASSERT_EQi( g_testHideWeaponLastFlags, CL_HIDEHUD_CROSSHAIR );
+	TASSERT( clgame.crosshairSuppressed );
+
+	clgame.msg[0] = savedMsg[0];
+	clgame.msg[1] = savedMsg[1];
+	clgame.serverHideWeaponFlags = savedServerFlags;
+	clgame.crosshairSuppressed = savedSuppressed;
+	cl_crosshair_mode.string = savedMode;
+
+	// recoil aim point projection
+	VectorSet( punch, 0.0f, 0.0f, 0.0f );
+	TASSERT( !CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 1.0f, point ));
+	VectorSet( punch, -5.0f, 0.0f, 0.0f );
+	TASSERT( !CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 0.0f, point ));
+	TASSERT( !CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, -1.0f, point ));
+	TASSERT( !CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, nan_val, point ));
+	VectorSet( punch, 0.0f, 0.0f, 5.0f );
+	TASSERT( !CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 1.0f, point ));
+
+	VectorSet( punch, -5.0f, 0.0f, 0.0f );
+	TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 1.0f, point ));
+	TASSERT( point[2] > vieworg[2] );
+	TASSERT( fabsf( VectorDistance( vieworg, point ) - 64.0f ) < 0.01f );
+
+	VectorSet( punch, 0.0f, 4.0f, 0.0f );
+	TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 1.0f, point ));
+	TASSERT( point[1] > vieworg[1] );
+
+	VectorSet( punch, 0.0f, -4.0f, 0.0f );
+	TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 1.0f, point ));
+	TASSERT( point[1] < vieworg[1] );
+
+	// spread-only and combined recoil+spread projection
+	{
+		vec2_t spread = { 0.04f, 0.03f };
+		vec2_t spreadRight = { 0.05f, 0.0f };
+		vec2_t spreadUp = { 0.0f, 0.05f };
+		vec3_t pointCombined;
+
+		VectorSet( punch, 0.0f, 0.0f, 0.0f );
+		TASSERT( !CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, spread, 0.0f, point ));
+		TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, spreadRight, 1.0f, point ));
+		TASSERT( point[1] < vieworg[1] );
+		TASSERT( fabsf( point[2] - vieworg[2] ) < 0.001f );
+
+		TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, spreadUp, 1.0f, point ));
+		TASSERT( point[2] > vieworg[2] );
+		TASSERT( fabsf( point[1] - vieworg[1] ) < 0.001f );
+
+		VectorSet( punch, -2.0f, 0.0f, 0.0f );
+		TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, NULL, 1.0f, point ));
+		TASSERT( CL_CalcCrosshairRecoilPoint( vieworg, viewangles, punch, spread, 1.0f, pointCombined ));
+		TASSERT( pointCombined[1] < point[1] );
+		TASSERT( pointCombined[2] > point[2] );
+	}
+
+	// CS 1.6 event spread parsing
+	{
+		event_args_t evArgs;
+		float sx = 0.0f, sy = 0.0f;
+
+		memset( &evArgs, 0, sizeof( evArgs ));
+		evArgs.fparam1 = 0.03f;
+		evArgs.fparam2 = -0.02f;
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/glock18.sc", &evArgs, &sx, &sy ));
+		TASSERT( fabsf( sx - 0.03f ) < 1e-5f && fabsf( sy - ( -0.02f )) < 1e-5f );
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/ak47.sc", &evArgs, &sx, &sy ));
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/usp.sc", &evArgs, &sx, &sy ));
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/deagle.sc", &evArgs, &sx, &sy ));
+
+		memset( &evArgs, 0, sizeof( evArgs ));
+		evArgs.fparam1 = 0.25f;
+		evArgs.fparam2 = 0.04f;
+		evArgs.iparam1 = -3;
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/elite_left.sc", &evArgs, &sx, &sy ));
+		TASSERT( fabsf( sx - 0.04f ) < 1e-5f && fabsf( sy - ( -0.03f )) < 1e-5f );
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/elite_right.sc", &evArgs, &sx, &sy ));
+		TASSERT( fabsf( sx - 0.04f ) < 1e-5f && fabsf( sy - ( -0.03f )) < 1e-5f );
+
+		memset( &evArgs, 0, sizeof( evArgs ));
+		evArgs.fparam1 = 20.0f;
+		evArgs.fparam2 = -15.0f;
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/scout.sc", &evArgs, &sx, &sy ));
+		TASSERT( fabsf( sx - 0.02f ) < 1e-5f && fabsf( sy - ( -0.015f )) < 1e-5f );
+
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/knife.sc", &evArgs, &sx, &sy ));
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/m3.sc", &evArgs, &sx, &sy ));
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/xm1014.sc", &evArgs, &sx, &sy ));
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/decal_reset.sc", &evArgs, &sx, &sy ));
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/createsmoke.sc", &evArgs, &sx, &sy ));
+		TASSERT( !CL_ParseCsWeaponEventSpread( NULL, &evArgs, &sx, &sy ));
+		TASSERT( !CL_ParseCsWeaponEventSpread( "", &evArgs, &sx, &sy ));
+
+		evArgs.fparam1 = nan_val;
+		evArgs.fparam2 = 0.01f;
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/glock18.sc", &evArgs, &sx, &sy ));
+		evArgs.fparam1 = 0.01f;
+		evArgs.fparam2 = inf_val;
+		TASSERT( !CL_ParseCsWeaponEventSpread( "events/glock18.sc", &evArgs, &sx, &sy ));
+
+		evArgs.fparam1 = 10.0f;
+		evArgs.fparam2 = -10.0f;
+		TASSERT( CL_ParseCsWeaponEventSpread( "events/ak47.sc", &evArgs, &sx, &sy ));
+		TASSERT( fabsf( sx - 0.35f ) < 1e-5f && fabsf( sy - ( -0.35f )) < 1e-5f );
+	}
+
+	// spread decay timing and direction preservation
+	{
+		vec2_t decay = { 0.04f, 0.03f };
+		float mag0 = sqrtf( decay[0] * decay[0] + decay[1] * decay[1] );
+		float mag1;
+
+		CL_DecayCrosshairSpread( decay, 0.0f );
+		TASSERT( fabsf( decay[0] - 0.04f ) < 1e-6f && fabsf( decay[1] - 0.03f ) < 1e-6f );
+		CL_DecayCrosshairSpread( decay, -0.05f );
+		TASSERT( fabsf( decay[0] - 0.04f ) < 1e-6f && fabsf( decay[1] - 0.03f ) < 1e-6f );
+
+		CL_DecayCrosshairSpread( decay, 0.05f );
+		mag1 = sqrtf( decay[0] * decay[0] + decay[1] * decay[1] );
+		TASSERT( mag1 > 0.0f && mag1 < mag0 );
+		TASSERT( fabsf(( decay[0] / decay[1] ) - ( 0.04f / 0.03f )) < 1e-4f );
+
+		CL_DecayCrosshairSpread( decay, 0.5f );
+		TASSERT( decay[0] == 0.0f && decay[1] == 0.0f );
+
+		// small pistol spread must persist past 50ms alongside recoil recovery, then settle cleanly
+		{
+			vec2_t pistolDecay = { 0.003f, 0.0f };
+			CL_DecayCrosshairSpread( pistolDecay, 0.05f );
+			TASSERT( pistolDecay[0] > 0.001f && pistolDecay[0] < 0.003f && pistolDecay[1] == 0.0f );
+			CL_DecayCrosshairSpread( pistolDecay, 0.5f );
+			TASSERT( pistolDecay[0] == 0.0f && pistolDecay[1] == 0.0f );
+		}
+	}
+
+	// CL_OnCrosshairWeaponEvent filtering
+	{
+		cl_user_message_t evSavedMsg[2] = { clgame.msg[0], clgame.msg[1] };
+		vec2_t savedSpread = { clgame.crosshairSpread[0], clgame.crosshairSpread[1] };
+		double savedSpreadTime = clgame.crosshairSpreadTime;
+		int savedViewmodel = clgame.crosshairLastViewmodel;
+		int savedLocalViewmodel = cl.local.viewmodel;
+		int savedPlayernum = cl.playernum;
+		float savedRecoil = cl_crosshairrecoil.value;
+		event_args_t evArgs;
+
+		memset( &clgame.msg[0], 0, sizeof( clgame.msg[0] ) * 2 );
+		Q_strncpy( clgame.msg[0].name, "HideWeapon", sizeof( clgame.msg[0].name ));
+		clgame.msg[0].func = Test_MockHideWeaponMsg;
+		Q_strncpy( clgame.msg[1].name, "Crosshair", sizeof( clgame.msg[1].name ));
+		clgame.msg[1].func = Test_MockHideWeaponMsg;
+		cl.playernum = 0;
+		cl.local.viewmodel = 42;
+		clgame.crosshairSpread[0] = 0.0f;
+		clgame.crosshairSpread[1] = 0.0f;
+		clgame.crosshairLastViewmodel = 0;
+
+		memset( &evArgs, 0, sizeof( evArgs ));
+		evArgs.entindex = 2;
+		evArgs.fparam1 = 0.03f;
+		evArgs.fparam2 = 0.02f;
+		cl_crosshairrecoil.value = 1.0f;
+		CL_OnCrosshairWeaponEvent( "events/glock18.sc", &evArgs );
+		TASSERT( clgame.crosshairSpread[0] == 0.0f && clgame.crosshairSpread[1] == 0.0f );
+
+		evArgs.entindex = 1;
+		cl_crosshairrecoil.value = 0.0f;
+		CL_OnCrosshairWeaponEvent( "events/glock18.sc", &evArgs );
+		TASSERT( clgame.crosshairSpread[0] == 0.0f && clgame.crosshairSpread[1] == 0.0f );
+
+		cl_crosshairrecoil.value = 1.0f;
+		CL_OnCrosshairWeaponEvent( "events/glock18.sc", &evArgs );
+		TASSERT( fabsf( clgame.crosshairSpread[0] - 0.03f ) < 1e-5f );
+		TASSERT( fabsf( clgame.crosshairSpread[1] - 0.02f ) < 1e-5f );
+		TASSERT_EQi( clgame.crosshairLastViewmodel, 42 );
+
+		clgame.msg[0] = evSavedMsg[0];
+		clgame.msg[1] = evSavedMsg[1];
+		clgame.crosshairSpread[0] = savedSpread[0];
+		clgame.crosshairSpread[1] = savedSpread[1];
+		clgame.crosshairSpreadTime = savedSpreadTime;
+		clgame.crosshairLastViewmodel = savedViewmodel;
+		cl.local.viewmodel = savedLocalViewmodel;
+		cl.playernum = savedPlayernum;
+		cl_crosshairrecoil.value = savedRecoil;
+	}
+
+	// NDC -> screen mapping (OpenGL NDC +Y is UP, HUD +Y is DOWN)
+	VectorSet( screen, 0.0f, 0.0f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 640 && y == 360 );
+
+	VectorSet( screen, 0.0f, 0.25f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 640 && y == 270 );
+
+	VectorSet( screen, 0.0f, -0.25f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 640 && y == 450 );
+
+	VectorSet( screen, 0.25f, 0.0f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 800 && y == 360 );
+
+	VectorSet( screen, -0.25f, 0.0f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 480 && y == 360 );
+
+	VectorSet( screen, 3.0f, -3.0f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 1279 && y == 719 );
+
+	VectorSet( screen, -3.0f, 3.0f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 0 && y == 0 );
+
+	VectorSet( screen, 0.5f, 0.5f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, true, &x, &y );
+	TASSERT( x == 640 && y == 360 );
+
+	VectorSet( screen, nan_val, 0.25f, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 640 && y == 360 );
+
+	VectorSet( screen, 0.25f, inf_val, 0.0f );
+	CL_ApplyCrosshairScreenCoords( viewport, screen, false, &x, &y );
+	TASSERT( x == 640 && y == 360 );
+}
+
+#endif // XASH_ENGINE_TESTS
