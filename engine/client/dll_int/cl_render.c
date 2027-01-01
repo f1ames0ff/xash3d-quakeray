@@ -199,6 +199,8 @@ intptr_t CL_RenderGetParm( const int parm, const int arg, const qboolean checkRe
 			return (intptr_t)CL_GetDynamicLight( 0 );
 		case PARM_GET_ELIGHTS_PTR:
 			return (intptr_t)CL_GetEntityLight( 0 );
+		case PARM_PLAYER_RELATION:
+			return CL_GetPlayerRelation( arg );
 		}
 	}
 	return 0;

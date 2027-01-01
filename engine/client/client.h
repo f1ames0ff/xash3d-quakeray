@@ -511,6 +511,7 @@ typedef struct
 	net_request_t	net_requests[MAX_REQUESTS];	// no reason to keep more
 
 	cl_entity_t	viewent;			// viewmodel
+	char		playerTeam[MAX_CLIENTS][32];
 
 #if XASH_WIN32
 	qboolean client_dll_uses_sdl;
@@ -708,6 +709,7 @@ extern convar_t	cl_nosmooth;
 extern convar_t	cl_smoothtime;
 extern convar_t	cl_crosshair;
 extern convar_t	cl_crosshair_mode;
+extern convar_t	r_promode;
 extern convar_t	cl_crosshaircolor;
 extern convar_t	cl_crosshairsize;
 extern convar_t	cl_crosshairthickness;
@@ -971,6 +973,8 @@ void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto );
 void CL_FilterCrosshairUserMsg( const char *pszName, int iSize, void *pbuf );
 void CL_PostCrosshairUserMsg( const char *pszName );
 void CL_OnCrosshairWeaponEvent( const char *name, const event_args_t *args );
+void CL_OnTeamInfoUserMsg( const char *pszName, int iSize, void *pbuf );
+int CL_GetPlayerRelation( int entIndex );
 void CL_ParseTextMessage( sizebuf_t *msg );
 void CL_BatchResourceRequest( qboolean initialize );
 int CL_EstimateNeededResources( void );

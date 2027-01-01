@@ -359,6 +359,7 @@ typedef enum
 	PARM_GET_DLIGHTS_PTR = -21,
 	PARM_GET_ELIGHTS_PTR = -22,
 	PARM_GET_STUDIO_HDR = -23, // current m_pStudioHeader in renderer
+	PARM_PLAYER_RELATION = -24, // 0=none, 1=enemy, 2=ally
 
 	// implemented by ref_dll
 
@@ -366,6 +367,13 @@ typedef enum
 	// pass -1 to query global filtering settings
 	PARM_TEX_FILTERING     = -0x10000,
 } ref_parm_e;
+
+typedef enum
+{
+	PLAYER_RELATION_NONE = 0,
+	PLAYER_RELATION_ENEMY = 1,
+	PLAYER_RELATION_ALLY = 2,
+} player_relation_t;
 
 typedef struct ref_api_s
 {
@@ -713,6 +721,7 @@ typedef int (*REFAPI)( int version, ref_interface_t *pFunctionTable, ref_api_t* 
 	ENGINE_SHARED_CVAR( f, r_glowshellfreq ) \
 	ENGINE_SHARED_CVAR( f, host_allow_materials ) \
 	ENGINE_SHARED_CVAR( f, r_pvs_radius ) \
+	ENGINE_SHARED_CVAR( f, r_promode ) \
 
 #define DECLARE_ENGINE_SHARED_CVAR_LIST() \
 	ENGINE_SHARED_CVAR_LIST( DECLARE_ENGINE_SHARED_CVAR )
